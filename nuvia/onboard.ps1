@@ -256,6 +256,7 @@ function optimize {
         disableXboxFeatures
         disableGameModeAndGameBar
         setVisualEffects
+        setFolderOptions
         disableSearchAppInStore
         chromeMemorySaver
     } catch {
@@ -1076,6 +1077,44 @@ function setVisualEffects {
         $dwm = "$root\Software\Microsoft\Windows\DWM"
         setRegValue -Path $dwm -Name "EnableAeroPeek" -Value 0            # Enable Peek
         setRegValue -Path $dwm -Name "AlwaysHibernateThumbnails" -Value 0 # Save taskbar thumbnail previews
+    }
+}
+function setFolderOptions {
+    # File Explorer > Folder Options > General. These are per-user settings, so
+    # every profile is written (and Default, so new users get them). Explorer is
+    # restarted at the end of onboarding, which applies them for the signed-in user.
+    writeText -type "plain" -text "Setting File Explorer folder options..."
+
+    invokeForEachUserHive {
+        param($root, $user)
+
+        $explorer = "$root\Software\Microsoft\Windows\CurrentVersion\Explorer"
+
+        # Open File Explorer to: Home (1 = This PC, 2 = Home)
+        setRegValue -Path "$explorer\Advanced" -Name "LaunchTo" -Value 2
+
+        # Privacy
+        setRegValue -Path $explorer -Name "ShowRecent" -Value 1                  # Show recently used files
+        setRegValue -Path $explorer -Name "ShowFrequent" -Value 0                # Show frequently used folders
+        setRegValue -Path $explorer -Name "ShowRecommendations" -Value 0         # Show recommended section
+        setRegValue -Path $explorer -Name "ShowCloudFilesInQuickAccess" -Value 0 # Include account-based insights, recent, favorite, and recommended files
+
+        # "Open each folder in the same window" and "Double-click to open an item"
+        # are single bits in two binary values. Both are the Windows defaults, so
+        # the values are only edited when a profile already has them.
+        $cabinetState = (Get-ItemProperty -LiteralPath "$explorer\CabinetState" -Name "Settings" -ErrorAction SilentlyContinue).Settings
+        if ($cabinetState -and $cabinetState.Length -ge 5) {
+            $cabinetState = [byte[]]$cabinetState.Clone()
+            $cabinetState[4] = $cabinetState[4] -band (-bnot 0x20) # own-window flag off
+            setRegValue -Path "$explorer\CabinetState" -Name "Settings" -Value $cabinetState -Type Binary
+        }
+
+        $shellState = (Get-ItemProperty -LiteralPath $explorer -Name "ShellState" -ErrorAction SilentlyContinue).ShellState
+        if ($shellState -and $shellState.Length -ge 5) {
+            $shellState = [byte[]]$shellState.Clone()
+            $shellState[4] = $shellState[4] -bor 0x20 # double-click flag on
+            setRegValue -Path $explorer -Name "ShellState" -Value $shellState -Type Binary
+        }
     }
 }
 function disableSearchAppInStore {
