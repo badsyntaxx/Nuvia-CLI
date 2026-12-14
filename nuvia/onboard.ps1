@@ -932,9 +932,34 @@ function hideTaskbarPeopleIcon {
 }
 function showTrayIcons {
     writeText -type "plain" -text "Showing all tray icons..."
+
+    # Windows 10 uses EnableAutoTray. Windows 11 ignores it: there every tray icon has its own
+    # entry under Control Panel\NotifyIconSettings, and IsPromoted = 1 shows it on the taskbar
+    # instead of behind the ^ button.
     invokeForEachUserHive {
         param($root, $user)
         setRegValue -Path "$root\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer" -Name "EnableAutoTray" -Value 0
+        foreach ($icon in (Get-ChildItem -LiteralPath "$root\Control Panel\NotifyIconSettings" -ErrorAction SilentlyContinue)) {
+            setRegValue -Path $icon.PSPath -Name "IsPromoted" -Value 1
+        }
+    }
+
+    # Windows 11 adds an icon's entry (hidden) the first time its app shows it, so most icons only
+    # appear after onboarding. This SYSTEM task promotes new ones for everyone signed in, a minute
+    # after each sign-in and every 15 minutes. The command lives in the task itself, not in a
+    # script file a user could swap out.
+    $promote = "Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue | Where-Object { `$_.PSChildName -match '^S-1-(5-21|12-1)-[\d-]+$' } | ForEach-Object { Get-ChildItem ('Registry::HKEY_USERS\' + `$_.PSChildName + '\Control Panel\NotifyIconSettings') -ErrorAction SilentlyContinue | ForEach-Object { if ((Get-ItemProperty `$_.PSPath -ErrorAction SilentlyContinue).IsPromoted -ne 1) { Set-ItemProperty `$_.PSPath -Name IsPromoted -Value 1 -Type DWord } } }"
+    try {
+        $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command `"$promote`""
+        $atLogon = New-ScheduledTaskTrigger -AtLogOn
+        $atLogon.Delay = 'PT1M'
+        $every15Minutes = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 15)
+        $principal = New-ScheduledTaskPrincipal -UserId "S-1-5-18" -LogonType ServiceAccount -RunLevel Highest
+        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew
+        Register-ScheduledTask -TaskName "Show all tray icons" -TaskPath "\Nuvia\" -Action $action -Trigger $atLogon, $every15Minutes `
+            -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+    } catch {
+        writeText -type "notice" -text "Could not create the task that shows new tray icons: $($_.Exception.Message)"
     }
 }
 function showThisPCOnDesktop {
