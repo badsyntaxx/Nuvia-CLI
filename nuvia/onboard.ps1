@@ -211,6 +211,7 @@ function declutter {
         disableTaskbarWidgets
         removeTaskbarPins
         removeUnwantedShortcuts
+        disableEdge
     } catch {
         addError -source "$($MyInvocation.MyCommand.Name)" -message $_.Exception.Message
         writeText -type "error" -text "$($_.Exception.Message) ($($MyInvocation.MyCommand.Name)-$($_.InvocationInfo.ScriptLineNumber))"
@@ -676,20 +677,24 @@ function removeUnwantedShortcuts {
         setRegValue -Path "HKLM:\SOFTWARE\Policies\Microsoft\EdgeUpdate" -Name "CreateDesktopShortcutDefault" -Value 0
         setRegValue -Path "HKLM:\SOFTWARE\Policies\Microsoft\EdgeUpdate" -Name "CreateDesktopShortcut{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}" -Value 0
 
-        # Desktop and Start Menu locations, machine-wide and per profile
-        # (including Default, so new users don't get them). Edge is removed from
-        # both; Acrobat and the T-Scan manual and help from desktops only. Taskbar pins are
-        # deliberately not touched here: deleting a pinned .lnk leaves a blank icon.
+        # Desktop, Start Menu and Quick Launch locations, machine-wide and per profile
+        # (including Default, so new users don't get them). Edge is removed from all of
+        # them; Acrobat and the T-Scan manual and help from desktops only. Taskbar pins are
+        # deliberately not touched here: deleting a pinned .lnk leaves a blank icon, so
+        # Quick Launch is checked without its User Pinned\TaskBar subfolder.
         $roots = @(
-            @{ Path = "$env:PUBLIC\Desktop"; IsDesktop = $true },
-            @{ Path = "$env:ProgramData\Microsoft\Windows\Start Menu"; IsDesktop = $false }
+            @{ Path = "$env:PUBLIC\Desktop"; IsDesktop = $true; Recurse = $false },
+            @{ Path = "$env:ProgramData\Microsoft\Windows\Start Menu"; IsDesktop = $false; Recurse = $true }
         )
         foreach ($prof in (getUserProfiles)) {
-            $roots += @{ Path = "$($prof.Path)\Desktop"; IsDesktop = $true }
+            $roots += @{ Path = "$($prof.Path)\Desktop"; IsDesktop = $true; Recurse = $false }
             foreach ($odDesktop in (Get-ChildItem -Path $prof.Path -Directory -Filter "OneDrive*" -ErrorAction SilentlyContinue)) {
-                $roots += @{ Path = "$($odDesktop.FullName)\Desktop"; IsDesktop = $true }
+                $roots += @{ Path = "$($odDesktop.FullName)\Desktop"; IsDesktop = $true; Recurse = $false }
             }
-            $roots += @{ Path = "$($prof.Path)\AppData\Roaming\Microsoft\Windows\Start Menu"; IsDesktop = $false }
+            $roots += @{ Path = "$($prof.Path)\AppData\Roaming\Microsoft\Windows\Start Menu"; IsDesktop = $false; Recurse = $true }
+            $quickLaunch = "$($prof.Path)\AppData\Roaming\Microsoft\Internet Explorer\Quick Launch"
+            $roots += @{ Path = $quickLaunch; IsDesktop = $false; Recurse = $false }
+            $roots += @{ Path = "$quickLaunch\User Pinned\StartMenu"; IsDesktop = $false; Recurse = $false }
         }
 
         $wsh = New-Object -ComObject WScript.Shell
@@ -698,8 +703,8 @@ function removeUnwantedShortcuts {
         foreach ($root in $roots) {
             if (-not (Test-Path -LiteralPath $root.Path)) { continue }
 
-            # Desktops are flat; Start Menu shortcuts sit in subfolders
-            $links = Get-ChildItem -LiteralPath $root.Path -File -Recurse:(-not $root.IsDesktop) -ErrorAction SilentlyContinue |
+            # Desktops and Quick Launch are flat; Start Menu shortcuts sit in subfolders
+            $links = Get-ChildItem -LiteralPath $root.Path -File -Recurse:$root.Recurse -ErrorAction SilentlyContinue |
             Where-Object { $_.Extension -in '.lnk', '.url' }
 
             foreach ($link in $links) {
@@ -734,6 +739,76 @@ function removeUnwantedShortcuts {
         }
 
         writeText -type "success" -text "Removed $removed shortcut(s)."
+    } catch {
+        addError -source "$($MyInvocation.MyCommand.Name)" -message $_.Exception.Message
+        writeText -type "error" -text "$($_.Exception.Message) ($($MyInvocation.MyCommand.Name)-$($_.InvocationInfo.ScriptLineNumber))"
+    }
+}
+function disableEdge {
+    # Keeps Edge installed but out of the way: no background running or startup boost, and
+    # unpinned from every user's taskbar. Edge Update is left running on purpose: it also keeps
+    # the WebView2 Runtime that other apps use patched. Edge's shortcuts are removed by
+    # removeUnwantedShortcuts, which also stops Edge updates from recreating the desktop one.
+    try {
+        writeText -type "plain" -text "Disabling Microsoft Edge"
+
+        # Stops Windows Update from installing Edge on old Windows 10 builds that don't have it yet
+        setRegValue -Path "HKLM:\SOFTWARE\Microsoft\EdgeUpdate" -Name "DoNotUpdateToEdgeWithChromium" -Value 1
+
+        # No background running, and no preloading at sign-in
+        setRegValue -Path "HKLM:\SOFTWARE\Policies\Microsoft\Edge" -Name "StartupBoostEnabled" -Value 0
+        setRegValue -Path "HKLM:\SOFTWARE\Policies\Microsoft\Edge" -Name "BackgroundModeEnabled" -Value 0
+        Get-Process -Name "msedge" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
+        # Taskbar pins are per user, and Windows' "Unpin from taskbar" action only works as that
+        # user. So a task runs this helper as each user: now for everyone signed in, and at every
+        # sign-in after that (feature updates can put the Edge pin back). It also fixes the blank
+        # pin left where Edge's pinned .lnk was deleted directly. The helper lives in Program Files,
+        # where only admins can change it, because it runs as every user who signs in.
+        $helperDir = "$env:ProgramFiles\Nuvia"
+        $helperPath = "$helperDir\Unpin-Edge.ps1"
+        $unpinScript = @'
+# Unpins Microsoft Edge from the current user's taskbar.
+$pinDir = "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
+$lnkPath = Join-Path $pinDir 'Microsoft Edge.lnk'
+
+# Is Edge pinned? Check for the shortcut, or a leftover entry in the pin list
+$favorites = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband' -ErrorAction SilentlyContinue).Favorites
+$inPinList = $favorites -and ([System.Text.Encoding]::Unicode.GetString($favorites) -match 'Microsoft Edge')
+if (-not (Test-Path $lnkPath) -and -not $inPinList) { return }
+
+# Put the shortcut back if it was deleted, so Windows can unpin it cleanly
+if (-not (Test-Path $lnkPath)) {
+    New-Item -ItemType Directory -Path $pinDir -Force | Out-Null
+    $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnkPath)
+    $sc.TargetPath = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+    $sc.Save()
+}
+
+# Use Windows' own "Unpin from taskbar" action (clears the pin list entry too). The shortcut is
+# only deleted once that has worked: deleting a still-pinned .lnk leaves a blank icon.
+$item = (New-Object -ComObject Shell.Application).Namespace($pinDir).ParseName('Microsoft Edge.lnk')
+$unpin = $item.Verbs() | Where-Object { ($_.Name -replace '&', '') -match 'Unpin from taskbar' }
+if ($unpin) {
+    $unpin.DoIt()
+    Start-Sleep -Seconds 2
+    Remove-Item $lnkPath -Force -ErrorAction SilentlyContinue
+}
+'@
+        New-Item -ItemType Directory -Path $helperDir -Force -ErrorAction Stop | Out-Null
+        Set-Content -LiteralPath $helperPath -Value $unpinScript -Encoding UTF8 -Force -ErrorAction Stop
+
+        $action = New-ScheduledTaskAction -Execute "powershell.exe" `
+            -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$helperPath`""
+        $trigger = New-ScheduledTaskTrigger -AtLogOn
+        $principal = New-ScheduledTaskPrincipal -GroupId "S-1-5-32-545" -RunLevel Limited # BUILTIN\Users: runs as whoever signs in
+        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+            -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances Parallel
+        Register-ScheduledTask -TaskName "Edge Taskbar Cleanup" -TaskPath "\Nuvia\" -Action $action -Trigger $trigger `
+            -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+        Start-ScheduledTask -TaskName "Edge Taskbar Cleanup" -TaskPath "\Nuvia\" -ErrorAction SilentlyContinue
+
+        writeText -type "success" -text "Edge's background running and startup boost are off. The Edge Taskbar Cleanup task unpins it for each user."
     } catch {
         addError -source "$($MyInvocation.MyCommand.Name)" -message $_.Exception.Message
         writeText -type "error" -text "$($_.Exception.Message) ($($MyInvocation.MyCommand.Name)-$($_.InvocationInfo.ScriptLineNumber))"
