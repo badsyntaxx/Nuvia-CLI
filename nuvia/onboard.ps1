@@ -220,7 +220,7 @@ function declutter {
 }
 function optimize {
     try {
-        writeText -type "header" -text "Optimizing"
+        writeText -type "header" -text "Optimizing" -lineBefore
         disableTelemetry
         disableWiFiSense
         disableAppSuggestions
