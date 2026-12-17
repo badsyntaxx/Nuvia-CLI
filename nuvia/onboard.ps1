@@ -292,7 +292,7 @@ function installApps {
 
         <# $appsToInstall.Add(@{
                 Name   = "Cliq"
-                Url    = "https://downloads.zohocdn.com/chat-desktop/windows/Cliq-1.8.4-x64.msi"
+                Url    = "https://downloads.zohocdn.com/chat-desktop/windows/Cliq-1.8.8-x64.msi"
                 File   = "Cliq-x64.msi"
                 Params = "/qn /norestart"
             }) #>
@@ -723,7 +723,7 @@ function removeUnwantedShortcuts {
                     if ($root.IsDesktop -and -not $remove) {
                         # Acrobat by target, or by name for installer shortcuts that have no plain target
                         $isAcrobat = $link.Extension -eq ".lnk" -and
-                            ($target -match '(?i)\\(Acrobat|AcroRd32)\.exe$' -or $link.BaseName -match '^(Adobe )?Acrobat\b')
+                        ($target -match '(?i)\\(Acrobat|AcroRd32)\.exe$' -or $link.BaseName -match '^(Adobe )?Acrobat\b')
                         $isTscanDoc = $link.BaseName -like "T-Scan*User Manual*" -or $link.BaseName -like "T-Scan*Help*"
                         $remove = $isAcrobat -or $isTscanDoc
                     }
