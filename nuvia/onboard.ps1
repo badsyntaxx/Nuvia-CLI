@@ -14,11 +14,16 @@ function init {
     writeText -type "plain" -text "Log      : $script:logPath" -lineAfter
 
     $locationType = readOption -options $([ordered]@{
-            "ADV"   = "Advanced Dentistry"
-            "CLI"   = "Clinic"
-            "LAB"   = "Lab"
-            "OTHER" = "All other types"
+            "OTHER"  = "All other types"
+            "ADV"    = "Advanced Dentistry"
+            "CLI"    = "Clinic"
+            "LAB"    = "Lab"
+            "Cancel" = "Do nothing and exit"
         }) -prompt "Select a location type:" -returnKey -lineAfter
+
+    if ($locationType -eq "Cancel") { 
+        return
+    }
 
     if ($locationType -ne "OTHER") {
         writeText -type "prompt" -text "What is the location of this computer? Example: ALX, DAL, IND" -lineBefore
